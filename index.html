@@ -3697,10 +3697,19 @@ window.MAPWZ_INLINE_ASSETS["Tile__woodSand.img__enH1__0.png"]='assets/inline/077
 })();
 </script>
 
+<script src="data/map-index.js"></script>
+<script src="data/raw-map-assets.js"></script>
 <script>
 (()=>{
 'use strict';
-const maps=window.MAPWZ_SCENES||[];
+const maps=window.MAPWZ_MAP_INDEX||window.MAPWZ_SCENES||[];
+const legacyMaps=window.MAPWZ_SCENES||[];
+const legacyById=new Map(legacyMaps.map(m=>[String(m.id),m]));
+const mapById=new Map(maps.map(m=>[String(m.id),m]));
+const mapByNum=new Map(maps.map(m=>[String(parseInt(m.id,10)),m]));
+const sceneCache=new Map();
+let mapLoadSequence=0;
+window.MAPWZ_V55_MAP_INDEX_AUDIT={total:maps.length,linked:maps.filter(m=>m.info?.link!==undefined&&m.info?.link!==null&&m.info?.link!=='').length,sourceMaps:maps.length-maps.filter(m=>m.info?.link!==undefined&&m.info?.link!==null&&m.info?.link!=='').length,lazySceneFiles:true};
 const canvas=document.getElementById('worldCanvas');
 if(!canvas||!maps.length)return;
 const ctx=canvas.getContext('2d');
@@ -3710,7 +3719,9 @@ const select=document.getElementById('worldMapSelect');
 const info=document.getElementById('worldMapInfo');
 const status=document.getElementById('worldStatus');
 const imageCache=new Map();
-const assetIndex=new Set(window.MAPWZ_ASSET_INDEX||[]);
+// V55.1.1: 原始 Map.wz 專用索引，只認 raw-map-assets.js 實際提供的 WZ Canvas；
+// 不採用舊版推測補圖清單，缺少素材維持缺失狀態。
+const assetIndex=new Set(Object.keys(window.MAPWZ_INLINE_ASSETS||{}));
 const worldMobIndex=window.MAPLE_MOB_ANIM_INDEX||[];
 const worldMobImageCache=new Map();
 let worldMobInstances=[];
@@ -3903,10 +3914,9 @@ const STREET_NAME_ZH={'커닝시티지하철':'墮落城市地鐵','히든스트
 function chineseMapName(m){
  const i=m?.info||{};const raw=String(i.mapName||'').trim();
  if(raw&&MAP_NAME_ZH[raw])return MAP_NAME_ZH[raw];
- if(raw&&!/[가-힣]/.test(raw))return raw;
+ if(raw&&/[\u4e00-\u9fff]/.test(raw))return raw;
  const street=STREET_NAME_ZH[String(i.streetName||'')];
- if(street&&raw)return `${street}－${raw}`;
- const mark=MAP_MARK_ZH[String(i.mapMark||'')]||'楓之谷地圖';
+ const mark=MAP_MARK_ZH[String(i.mapMark||'')]||street||'楓之谷地圖';
  return `${mark}（${m?.id||''}）`;
 }
 function getImage(url){
@@ -3922,7 +3932,21 @@ function getImage(url){
  }
  return im.complete&&im.naturalWidth?im:null;
 }
-function imageUrlForBack(b){return assetPath('Back',`${b.bS}.img__back__${b.no??0}`);}
+function imageUrlForBack(b){
+ const no=b.no??0;
+ if(Number(b.ani)===1){
+  const base=`Back__${b.bS}.img__ani__${no}`;
+  const frames=window.MAPWZ_BACK_ANIMATIONS?.[base]||[];
+  if(frames.length){
+   const total=frames.reduce((n,f)=>n+Math.max(1,Number(f.delay)||100),0);
+   let t=(window.performance?.now?.()??Date.now())%Math.max(1,total);
+   for(const frame of frames){const d=Math.max(1,Number(frame.delay)||100);if(t<d)return `assets/${frame.key}`;t-=d;}
+   return `assets/${frames[0].key}`;
+  }
+  return assetPath('Back',`${b.bS}.img__ani__${no}__0`);
+ }
+ return assetPath('Back',`${b.bS}.img__back__${no}`);
+}
 function imageUrlForTile(ts,t){return assetPath('Tile',`${ts}.img__${t.u}__${t.no}`);}
 function imageUrlForObj(o){return assetPath('Obj',`${o.oS}.img__${o.l0}__${o.l1}__${o.l2}__${o.f??0}`);}
 function allFootholds(m){
@@ -3994,25 +4018,30 @@ function countMissingAssets(m){
  }
  return {need,miss};
 }
-function drawImageAt(url,wx,wy,anchor='bottom'){
+function drawAssetAt(url,wx,wy,flip=false){
+ const key=String(url||'').split('/').pop();
+ if(!assetIndex.has(key)){missing++;return;}
  const im=getImage(url);if(!im){missing++;return;}
  loaded++;
- let dx=wx,dy=wy;
- if(anchor==='bottom'){dx-=im.width/2;dy-=im.height;}
- ctx.drawImage(im,dx,dy);
+ const meta=window.MAPWZ_ASSET_META?.[key]||{};
+ const ox=Number(meta.originX)||0,oy=Number(meta.originY)||0;
+ ctx.save();ctx.translate(wx,wy);if(flip)ctx.scale(-1,1);ctx.drawImage(im,-ox,-oy);ctx.restore();
 }
+function drawImageAt(url,wx,wy,flip=false){drawAssetAt(url,wx,wy,flip);}
 function drawBacks(front){
  for(const b of Object.values(current.back||{})){
   if(!!b.front!==front||!b.bS)continue;
-  const im=getImage(imageUrlForBack(b));if(!im){missing++;continue;}loaded++;
+  const url=imageUrlForBack(b),key=String(url).split('/').pop();
+  if(!assetIndex.has(key)){missing++;continue;}
+  const im=getImage(url);if(!im){missing++;continue;}
   const parX=(Number(b.cx)||0)/100,parY=(Number(b.cy)||0)/100;
   const bx=(Number(b.x)||0)+cameraX*(1-parX),by=(Number(b.y)||0)+cameraY*(1-parY);
   const alpha=Math.max(0,Math.min(255,Number(b.a??255)))/255;
   ctx.save();ctx.globalAlpha=alpha;
   if(Number(b.type)===1||Number(b.type)===2){
    const stepX=Math.max(1,im.width);
-   for(let xx=bounds.left-stepX;xx<bounds.right+stepX;xx+=stepX)ctx.drawImage(im,xx+(Number(b.x)||0),by);
-  }else ctx.drawImage(im,bx,by);
+   for(let xx=bounds.left-stepX;xx<bounds.right+stepX;xx+=stepX)drawAssetAt(url,xx+(Number(b.x)||0)+cameraX*(1-parX),by,Number(b.f)===1);
+  }else drawAssetAt(url,bx,by,Number(b.f)===1);
   ctx.restore();
  }
 }
@@ -4034,10 +4063,10 @@ function drawScene(){
    if(ts)for(const t of Object.values(layer.tiles||{})){
     const url=imageUrlForTile(ts,t),im=getImage(url);
     if(!im){missing++;continue;}loaded++;
-    ctx.drawImage(im,Number(t.x)-im.width/2,Number(t.y)-im.height);
+    drawAssetAt(url,Number(t.x)||0,Number(t.y)||0,false);
    }
    const objs=Object.values(layer.objects||{}).filter(o=>o.oS&&o.l0!==undefined&&o.l1!==undefined&&o.l2!==undefined).sort((a,b)=>(Number(a.z)||0)-(Number(b.z)||0)||(Number(a.y)||0)-(Number(b.y)||0));
-   for(const o of objs)drawImageAt(imageUrlForObj(o),Number(o.x)||0,Number(o.y)||0,'bottom');
+   for(const o of objs)drawImageAt(imageUrlForObj(o),Number(o.x)||0,Number(o.y)||0,Number(o.f)===1);
   }
   drawBacks(true);
  }
@@ -4050,20 +4079,7 @@ function drawScene(){
   if(Math.abs(s.x2-s.x1)<1)continue;
   ctx.beginPath();ctx.moveTo(s.x1,s.y1);ctx.lineTo(s.x2,s.y2);ctx.stroke();
  }
- // 推算梯繩使用半透明木梯＋虛線標記，與原始 WZ 場景物件明確區分。
- for(const lane of (currentClimbLanes||[])){
-  if(lane.source==='ORIGINAL')continue;
-  const lx=lane.xAt(0),top=lane.y0,bottom=lane.y1,h=bottom-top;
-  if(!Number.isFinite(lx)||!Number.isFinite(top)||!Number.isFinite(bottom)||h<20)continue;
-  const style=lane.source==='PNG_INFERRED'?{rail:'rgba(55,205,235,.78)',rung:'rgba(55,205,235,.72)',dash:[7,5]}:lane.source==='PLATFORM_INFERRED'?{rail:'rgba(244,178,65,.72)',rung:'rgba(255,210,115,.82)',dash:[5,5]}:{rail:'rgba(220,90,210,.78)',rung:'rgba(245,145,230,.82)',dash:[3,5]};
-  ctx.save();ctx.globalAlpha=lane.source==='FORCED'?.72:.62;ctx.lineWidth=4;ctx.strokeStyle=style.rail;ctx.setLineDash(style.dash);
-  ctx.beginPath();ctx.moveTo(lx-7,top);ctx.lineTo(lx-7,bottom);ctx.moveTo(lx+7,top);ctx.lineTo(lx+7,bottom);ctx.stroke();
-  ctx.setLineDash([]);ctx.strokeStyle=style.rung;ctx.lineWidth=3;
-  const step=Math.max(18,Math.min(30,h/Math.max(2,Math.floor(h/24))));
-  for(let yy=top+step;yy<bottom;yy+=step){ctx.beginPath();ctx.moveTo(lx-9,yy);ctx.lineTo(lx+9,yy);ctx.stroke();}
-  ctx.fillStyle=style.rail;ctx.font='bold 10px system-ui';ctx.fillText(lane.source==='PNG_INFERRED'?'PNG 推算':lane.source==='PLATFORM_INFERRED'?'平台推算':'強制補入',lx+12,(top+bottom)/2);
-  ctx.restore();
- }
+ // 不繪製推算梯子；原始 ladderRope 只提供攀爬座標，梯繩外觀由原始 Obj 素材呈現。
  ctx.restore();
  drawWorldMobInstances(last);
  ctx.restore();
@@ -4086,33 +4102,57 @@ function hasSceneContent(m){
  const layerCount=(m.layers||[]).reduce((n,l)=>n+Object.keys(l.tiles||{}).length+Object.keys(l.objects||{}).length,0);
  return backCount+layerCount+allFootholds(m).length>0;
 }
-function resolveLinkedScene(m){
- // MapWZ 的 link 地圖共用目標地圖的場景圖層；保留原地圖資料，不複製或捏造座標。
- // 支援多層連結、數字 ID 前導零差異與循環防護。
- if(!m)return m;
- const byId=new Map(maps.map(v=>[String(parseInt(v.id,10)),v]));
- let cur=m; const seen=new Set([String(parseInt(m.id,10))]);
- for(let hop=0;hop<12;hop++){
-  if(hasSceneContent(cur))return cur;
-  const raw=String(cur?.info?.link||'');
-  if(!raw)return cur;
-  const key=String(parseInt(raw,10));
-  if(!key||key==='NaN'||seen.has(key))return cur;
-  seen.add(key);
-  const next=byId.get(key);
-  if(!next)return cur;
-  cur=next;
- }
- return cur;
+function canonicalMapRecord(id){
+ const raw=String(id??'');
+ return mapById.get(raw)||mapByNum.get(String(parseInt(raw,10)))||null;
 }
-window.MAPWZ_V46_LINK_AUDIT={
- version:'V46',
- total:maps.length,
- linked:maps.filter(m=>{const r=resolveLinkedScene(m);return r&&String(parseInt(r.id,10))!==String(parseInt(m.id,10));}).length,
- unresolved:maps.filter(m=>!hasSceneContent(resolveLinkedScene(m))).length
-};
+async function loadSceneData(id){
+ const record=canonicalMapRecord(id);const key=String(record?.id??id);
+ if(sceneCache.has(key))return sceneCache.get(key);
+ let raw;
+ try{
+  const response=await fetch(`data/maps/${encodeURIComponent(key)}.json`,{cache:'force-cache'});
+  if(!response.ok)throw new Error(`HTTP ${response.status}`);
+  raw=await response.json();
+ }catch(error){
+  const legacy=legacyById.get(key);
+  if(legacy){sceneCache.set(key,legacy);return legacy;}
+  throw new Error(`地圖 ${key} 載入失敗：${error.message}`);
+ }
+ const legacy=legacyById.get(key);
+ if(legacy){
+  raw={...raw,...legacy,
+   info:{...(raw.info||{}),...(legacy.info||{})},
+   back:legacy.back??raw.back,
+   layers:Array.isArray(legacy.layers)?legacy.layers:(raw.layers||[]),
+   foothold:legacy.foothold??raw.foothold,
+   ladderRope:raw.ladderRope??legacy.ladderRope,
+   portal:raw.portal??legacy.portal,
+   life:raw.life??legacy.life,
+   reactor:raw.reactor??legacy.reactor,
+   miniMap:raw.miniMap??legacy.miniMap,
+   extra:raw.extra??legacy.extra
+  };
+ }
+ sceneCache.set(key,raw);return raw;
+}
+async function resolveLinkedScene(record){
+ let id=String(record?.id??'');const seen=new Set();
+ for(let hop=0;hop<12;hop++){
+  const rec=canonicalMapRecord(id);if(rec)id=String(rec.id);
+  if(!id||seen.has(id))return await loadSceneData(id||record.id);
+  seen.add(id);
+  const scene=await loadSceneData(id);
+  if(hasSceneContent(scene))return scene;
+  const link=scene?.info?.link;
+  if(link===undefined||link===null||link==='')return scene;
+  const target=canonicalMapRecord(link);id=String(target?.id??link);
+ }
+ return await loadSceneData(id);
+}
+window.MAPWZ_V55_LAZY_LOAD_AUDIT={total:maps.length,legacyScenes:legacyMaps.length,externalSceneFiles:maps.length,lazyLoad:true};
 
-window.MAPWZ_V47_SCENE_AUDIT={version:'V47',total:677,composition:{'背景＋地磚＋物件':581,'物件型（無背景／地磚）':52,'背景＋物件（無地磚）':30,'地磚＋物件（無背景）':8,'僅地磚':5,'僅背景':1},blankAfterLink:0,note:'無地磚或無背景不等於空白地圖；本稽核只統計場景資料層，不代表逐張視覺驗收。'};
+window.MAPWZ_V47_SCENE_AUDIT={version:'V47-legacy-reference',total:677,composition:{'背景＋地磚＋物件':581,'物件型（無背景／地磚）':52,'背景＋物件（無地磚）':30,'地磚＋物件（無背景）':8,'僅地磚':5,'僅背景':1},blankAfterLink:0,note:'無地磚或無背景不等於空白地圖；本稽核只統計場景資料層，不代表逐張視覺驗收。'};
 
 window.MAPWZ_V48_VISUAL_REVIEW={"version":"V48","total":677,"composition":{"無背景（地磚型）":13,"物件型（需視覺確認）":52,"一般／混合場景":582,"無地磚（背景／物件型）":30},"objectOnlyCount":52,"reviewCount":103,"objectOnly":[{"id":"000000001","objects":126,"footholds":62,"minimap":true},{"id":"000060001","objects":16,"footholds":27,"minimap":false},{"id":"001000001","objects":16,"footholds":27,"minimap":true},{"id":"001000003","objects":20,"footholds":35,"minimap":true},{"id":"001010001","objects":16,"footholds":27,"minimap":false},{"id":"001010003","objects":20,"footholds":35,"minimap":false},{"id":"001020100","objects":2,"footholds":13,"minimap":false},{"id":"001020200","objects":2,"footholds":13,"minimap":false},{"id":"001020300","objects":2,"footholds":13,"minimap":false},{"id":"001020400","objects":2,"footholds":13,"minimap":false},{"id":"001020500","objects":2,"footholds":13,"minimap":false},{"id":"002000001","objects":16,"footholds":27,"minimap":false},{"id":"100000101","objects":10,"footholds":50,"minimap":true},{"id":"100000102","objects":20,"footholds":35,"minimap":true},{"id":"100000103","objects":4,"footholds":17,"minimap":true},{"id":"100000104","objects":8,"footholds":30,"minimap":true},{"id":"100000105","objects":43,"footholds":29,"minimap":true},{"id":"100000201","objects":15,"footholds":33,"minimap":true},{"id":"101000001","objects":16,"footholds":27,"minimap":false},{"id":"101000002","objects":20,"footholds":32,"minimap":false},{"id":"101000003","objects":15,"footholds":21,"minimap":true},{"id":"101000004","objects":3,"footholds":67,"minimap":false},{"id":"102000001","objects":16,"footholds":27,"minimap":false},{"id":"102000002","objects":4,"footholds":38,"minimap":false},{"id":"102000003","objects":11,"footholds":47,"minimap":false},{"id":"103000001","objects":6,"footholds":30,"minimap":false},{"id":"103000002","objects":3,"footholds":30,"minimap":false},{"id":"103000004","objects":11,"footholds":26,"minimap":false},{"id":"103000005","objects":9,"footholds":32,"minimap":false},{"id":"103000006","objects":8,"footholds":27,"minimap":false},{"id":"103000100","objects":7,"footholds":17,"minimap":false},{"id":"104000001","objects":16,"footholds":27,"minimap":false},{"id":"104000002","objects":28,"footholds":32,"minimap":false},{"id":"104000003","objects":15,"footholds":27,"minimap":false},{"id":"104000004","objects":18,"footholds":1,"minimap":false},{"id":"105040201","objects":1,"footholds":1,"minimap":false},{"id":"105040400","objects":11,"footholds":55,"minimap":false},{"id":"105040401","objects":36,"footholds":65,"minimap":false},{"id":"105040402","objects":50,"footholds":65,"minimap":false},{"id":"108000500","objects":101,"footholds":95,"minimap":true},{"id":"108000501","objects":101,"footholds":95,"minimap":true},{"id":"108000502","objects":101,"footholds":95,"minimap":true},{"id":"108000503","objects":101,"footholds":95,"minimap":true},{"id":"120000100","objects":109,"footholds":71,"minimap":true},{"id":"120000102","objects":17,"footholds":20,"minimap":false},{"id":"120000103","objects":14,"footholds":63,"minimap":false},{"id":"120000104","objects":16,"footholds":34,"minimap":false},{"id":"120000200","objects":154,"footholds":81,"minimap":true},{"id":"120000201","objects":17,"footholds":17,"minimap":true},{"id":"120000202","objects":15,"footholds":30,"minimap":false},{"id":"120000300","objects":121,"footholds":80,"minimap":true},{"id":"193000000","objects":7,"footholds":13,"minimap":false}],"note":"結構風險提示不是視覺判定；物件型地圖可能是正確設計。"};
 function updateInfo(){
@@ -4126,16 +4166,16 @@ function updateInfo(){
  const noTiles=c.tiles===0?'本圖沒有地磚配置；依原始資料以背景／物件構成，不自動塞入其他地圖地磚。':'';
  const noBack=c.backs===0?'本圖沒有獨立背景配置。':'';
  const linkNote=selectedRecord&&selectedRecord.id!==current.id?`依原始 MapWZ link 共用 ${current.id} 的場景。`:'';
- const missNote=assets.miss?`仍有 ${assets.miss} 個素材檔未包含，相關圖層可能無法顯示。`:'目前引用素材均可在素材索引中找到（含 V45 推算替代素材）。';
+ const missNote=assets.miss?`仍有 ${assets.miss} 個原始素材引用未找到；不使用其他圖片替代。`:'目前已載入的素材均對應原始 WZ；不使用替代圖片。';
  status.textContent=`${linkNote}${noTiles}${noBack}${missNote}｜跌落測試 HP ${worldFallHP}/${worldFallMaxHP}｜依各地圖底界判定跌落，扣 10 HP 並返回進圖起點；怪物已接入地圖測試，可點選怪物攻擊。`;
 }
-function updateOriginalMinimap(m){
+function updateOriginalMinimap(m,resolved=null){
  const image=document.getElementById('worldMinimapImage');
  const empty=document.getElementById('worldMinimapEmpty');
  const idLabel=document.getElementById('worldMinimapId');
  const panel=document.getElementById('worldMinimapPanel');
  if(!image||!empty)return;
- const src=window.MAPWZ_MINIMAPS?.[m?.id];
+ const src=window.MAPWZ_MINIMAPS?.[m?.id]||window.MAPWZ_MINIMAPS?.[resolved?.id];
  if(src){image.src=src;image.style.display='block';empty.style.display='none';}
  else{image.removeAttribute('src');image.style.display='none';empty.style.display='block';empty.textContent='此地圖尚無已驗證原版小地圖';}
  if(idLabel)idLabel.textContent=`地圖 ID ${m?.id||'—'}`;
@@ -4143,17 +4183,7 @@ function updateOriginalMinimap(m){
 }
 let currentClimbLanes=[];
 let climbExitLock=0;
-const CONNECT_SPRITE_HEIGHTS={"rope|8|1|0":48,"ladder|49|4|0":28,"rope|8|5|0":45,"ladder|37|2|0":23,"ladder|0|4|0":254,"ladder|18|2|0":76,"ladder|19|3|0":36,"rope|6|0|0":100,"rope|9|2|0":18,"ladder|59|3|0":96,"rope|25|2|0":49,"ladder|39|0|0":30,"ladder|11|4|0":54,"rope|14|0|0":49,"ladder|58|0|0":27,"ladder|38|3|0":114,"ladder|37|7|0":102,"rope|5|0|0":26,"ladder|55|3|0":134,"rope|4|0|0":1,"ladder|56|2|0":30,"rope|30|0|0":34,"rope|14|2|0":30,"rope|7|3|0":30,"rope|6|2|0":257,"rope|20|0|0":35,"rope|13|2|0":108,"rope|3|2|0":39,"ladder|3|3|0":52,"rope|7|4|0":228,"ladder|2|2|0":30,"rope|2|4|0":30,"rope|29|1|0":24,"ladder|2|0|0":37,"rope|9|5|0":126,"ladder|66|0|0":25,"ladder|58|3|0":96,"ladder|58|1|0":32,"rope|30|2|0":19,"rope|14|1|0":30,"ladder|19|4|0":152,"ladder|38|0|0":34,"ladder|59|1|0":32,"ladder|66|3|0":64,"rope|2|0|0":37,"ladder|0|2|0":56,"rope|28|0|0":18,"rope|19|1|0":38,"rope|7|1|0":82,"rope|28|4|0":63,"rope|28|3|0":146,"ladder|0|0|0":23,"ladder|57|0|0":27,"rope|7|2|0":64,"rope|0|3|0":120,"ladder|57|3|0":121,"rope|43|3|0":144,"rope|30|3|0":57,"ladder|11|3|0":18,"rope|13|3|0":61,"ladder|67|0|0":26,"ladder|66|2|0":19,"rope|5|2|0":39,"ladder|4|0|0":23,"rope|13|0|0":77,"rope|3|3|0":120,"ladder|58|2|0":19,"rope|20|1|0":36,"ladder|5|0|0":24,"ladder|37|4|0":27,"ladder|55|2|0":19,"rope|28|2|0":60,"ladder|67|2|0":22,"ladder|1|0|0":206,"rope|8|4|0":102,"rope|9|3|0":45,"ladder|37|3|0":102,"ladder|56|0|0":27,"ladder|66|1|0":32,"rope|27|2|0":26,"rope|9|0|0":20,"ladder|55|0|0":34,"ladder|3|4|0":14,"rope|13|1|0":48,"rope|27|0|0":25,"rope|3|1|0":30,"ladder|55|1|0":57,"ladder|67|1|0":34,"ladder|49|0|0":25,"rope|1|0|0":185,"ladder|18|3|0":36,"rope|6|1|0":180,"ladder|49|3|0":53,"rope|19|2|0":19,"ladder|18|0|0":23,"rope|25|0|0":47,"rope|0|1|0":30,"rope|2|2|0":58,"ladder|38|1|0":38,"rope|3|0|0":41,"ladder|4|2|0":18,"ladder|5|3|0":54,"rope|14|3|0":120,"rope|27|3|0":168,"rope|0|0|0":49,"rope|43|0|0":27,"ladder|5|2|0":20,"ladder|37|1|0":34,"ladder|37|6|0":23,"rope|2|1|0":56,"rope|29|2|0":54,"ladder|59|2|0":19,"ladder|39|6|0":26,"ladder|39|3|0":102,"ladder|57|2|0":30,"ladder|39|2|0":26,"ladder|11|0|0":17,"ladder|49|5|0":155,"rope|9|4|0":18,"ladder|19|0|0":23,"rope|25|1|0":48,"rope|43|1|0":36,"rope|5|3|0":39,"ladder|57|1|0":61,"rope|5|1|0":78,"ladder|11|2|0":18,"ladder|0|1|0":48,"rope|20|3|0":108,"ladder|67|3|0":102,"ladder|6|0|0":1,"ladder|0|3|0":14,"ladder|2|1|0":42,"ladder|19|1|0":38,"ladder|39|4|0":30,"ladder|39|5|0":34,"rope|19|0|0":34,"ladder|3|0|0":22,"rope|8|6|0":18,"ladder|11|1|0":28,"ladder|5|1|0":18,"ladder|37|5|0":34,"rope|2|3|0":33,"rope|0|2|0":30,"ladder|39|1|0":34,"ladder|3|2|0":51,"rope|43|2|0":30,"rope|19|3|0":114,"rope|5|4|0":156,"rope|20|2|0":24,"ladder|56|3|0":121,"ladder|4|1|0":17,"ladder|38|2|0":19,"rope|28|1|0":20,"ladder|3|1|0":51,"ladder|4|3|0":51,"rope|2|5|0":114,"rope|30|1|0":19,"ladder|37|0|0":27,"rope|9|1|0":48,"rope|27|1|0":42,"ladder|19|2|0":76,"rope|7|0|0":27,"ladder|59|0|0":27};
 function buildClimbLanes(scene){
- const nodes=[],spriteNodes=[];
- for(const layer of (scene?.layers||[])) for(const obj of Object.values(layer?.objects||{})){
-  if(obj?.oS==='connect'&&(obj.l0==='ladder'||obj.l0==='rope')&&Number.isFinite(+obj.x)&&Number.isFinite(+obj.y)){
-   const node={x:+obj.x,y:+obj.y,kind:obj.l0};nodes.push(node);
-   const spriteKey=`${obj.l0}|${obj.l1}|${obj.l2}|${obj.f??0}`;
-   const spriteHeight=Number(CONNECT_SPRITE_HEIGHTS[spriteKey]||0);
-   if(spriteHeight>=34)spriteNodes.push({...node,spriteHeight});
-  }
- }
  const realFootholds=allFootholds(scene);
  const landingAt=(x,edge,edgeY)=>{
   const candidates=[];
@@ -4168,131 +4198,38 @@ function buildClimbLanes(scene){
    if(edge==='top'&&delta<=48&&delta>=-110)candidates.push({y:yy,dist:Math.abs(delta),x:xx});
    if(edge==='bottom'&&delta>=-48&&delta<=110)candidates.push({y:yy,dist:Math.abs(delta),x:xx});
   }
-  candidates.sort((a,b)=>a.dist-b.dist);
-  return candidates[0]||null;
+  candidates.sort((a,b)=>a.dist-b.dist);return candidates[0]||null;
  };
  const lanes=[];
- // 原始 WZ connect 節點：保留 V43 已驗證的分群方式。
- for(const kind of ['ladder','rope']){
-  const sorted=nodes.filter(o=>o.kind===kind).sort((a,b)=>a.x-b.x||a.y-b.y);
-  const columns=[];
-  for(const node of sorted){
-   let col=columns.find(c=>Math.abs(c.cx-node.x)<=14);
-   if(!col){col={kind,cx:node.x,xs:[],ys:[]};columns.push(col);}
-   col.xs.push(node.x);col.ys.push(node.y);col.cx=col.xs.reduce((a,b)=>a+b,0)/col.xs.length;
-  }
-  for(const col of columns){
-   const ys=col.ys.slice().sort((a,b)=>a-b);
-   if(ys.length<2)continue;
-   let segStart=ys[0],prev=ys[0];
-   for(let i=1;i<=ys.length;i++){
-    const yv=ys[i];
-    if(i<ys.length&&yv-prev<=80){prev=yv;continue;}
-    const y0=segStart-16,y1=prev+16;
-    if(y1-y0>=34){
-     const topLanding=landingAt(col.cx,'top',y0),bottomLanding=landingAt(col.cx,'bottom',y1);
-     lanes.push({xAt:()=>col.cx,y0,y1,kind,topLanding,bottomLanding,source:'ORIGINAL'});
-    }
-    if(i<ys.length){segStart=prev=yv;}
-   }
-  }
- }
- // 單一 connect 節點：先按相同 X 欄位合併相鄰 PNG 區段，避免同一梯子重複生成。
- const spriteColumns=[];
- for(const node of spriteNodes.sort((a,b)=>a.kind.localeCompare(b.kind)||a.x-b.x||a.y-b.y)){
-  let col=spriteColumns.find(c=>c.kind===node.kind&&Math.abs(c.x-node.x)<=14);
-  if(!col){col={kind:node.kind,x:node.x,xs:[],items:[]};spriteColumns.push(col);}
-  col.xs.push(node.x);col.x=col.xs.reduce((a,b)=>a+b,0)/col.xs.length;
-  col.items.push({y0:node.y-node.spriteHeight,y1:node.y,height:node.spriteHeight});
- }
- for(const col of spriteColumns){
-  const items=col.items.sort((a,b)=>a.y0-b.y0);let cur=null;
-  const merged=[];
-  for(const item of items){if(!cur)cur={...item};else if(item.y0<=cur.y1+18){cur.y0=Math.min(cur.y0,item.y0);cur.y1=Math.max(cur.y1,item.y1);cur.height=cur.y1-cur.y0;}else{merged.push(cur);cur={...item};}}
-  if(cur)merged.push(cur);
-  for(const seg of merged){
-   const y0=seg.y0,y1=seg.y1;
-   if(lanes.some(l=>l.kind===col.kind&&Math.abs(l.xAt()-col.x)<=20&&!(y1<l.y0-12||y0>l.y1+12)))continue;
-   if(lanes.some(l=>Math.abs(l.xAt()-col.x)<=20&&!(y1<l.y0-12||y0>l.y1+12)))continue;
-   lanes.push({xAt:()=>col.x,y0,y1,kind:col.kind,topLanding:landingAt(col.x,'top',y0),bottomLanding:landingAt(col.x,'bottom',y1),source:'PNG_INFERRED',spriteHeight:seg.height});
-  }
- }
- // 依真實 foothold 平台的水平重疊與高度差，推算相鄰上下平台間的攀爬通道。
- const candidates=[];
- for(let i=0;i<realFootholds.length;i++){
-  const a=realFootholds[i],alo=Math.min(a.x1,a.x2),ahi=Math.max(a.x1,a.x2);
-  for(let j=i+1;j<realFootholds.length;j++){
-   const b=realFootholds[j],blo=Math.min(b.x1,b.x2),bhi=Math.max(b.x1,b.x2);
-   const left=Math.max(alo,blo),right=Math.min(ahi,bhi);
-   let cx;
-   if(right-left>=28)cx=(left+right)/2;
-   else if(blo>ahi&&blo-ahi<=30)cx=(ahi+blo)/2;
-   else if(alo>bhi&&alo-bhi<=30)cx=(bhi+alo)/2;
-   else continue;
-   const ya=a.y1+(a.y2-a.y1)*((Math.max(alo,Math.min(ahi,cx))-a.x1)/(a.x2-a.x1));
-   const yb=b.y1+(b.y2-b.y1)*((Math.max(blo,Math.min(bhi,cx))-b.x1)/(b.x2-b.x1));
-   if(!Number.isFinite(ya)||!Number.isFinite(yb))continue;
-   const topY=Math.min(ya,yb),bottomY=Math.max(ya,yb),gap=bottomY-topY;
-   if(gap<80||gap>460)continue;
-   candidates.push({x:cx,topY,bottomY,gap});
-  }
- }
- candidates.sort((a,b)=>a.gap-b.gap);
- const inferred=[];
- for(const c of candidates){
-  const y0=c.topY-8,y1=c.bottomY+8;
-  // 只對少量最終候選檢查中間平台，避免對整張地圖做三重迴圈。
-  let blocked=false;
-  for(const f of realFootholds){
-   const lo=Math.min(f.x1,f.x2),hi=Math.max(f.x1,f.x2);
-   if(c.x<lo-8||c.x>hi+8||Math.abs(f.x2-f.x1)<.001)continue;
-   const xx=Math.max(lo,Math.min(hi,c.x));
-   const fy=f.y1+(f.y2-f.y1)*((xx-f.x1)/(f.x2-f.x1));
-   if(fy>c.topY+22&&fy<c.bottomY-22){blocked=true;break;}
-  }
-  if(blocked)continue;
-  if(lanes.some(l=>Math.abs(l.xAt()-c.x)<38&&!(y1<l.y0-20||y0>l.y1+20)))continue;
-  if(inferred.some(l=>Math.abs(l.xAt()-c.x)<72&&!(y1<l.y0-24||y0>l.y1+24)))continue;
-  const topLanding=landingAt(c.x,'top',y0),bottomLanding=landingAt(c.x,'bottom',y1);
-  if(!topLanding||!bottomLanding)continue;
-  inferred.push({xAt:()=>c.x,y0,y1,kind:'ladder',topLanding,bottomLanding,source:'PLATFORM_INFERRED'});
-  if(inferred.length>=6)break;
- }
- lanes.push(...inferred);
- // 最後強制兜底：沒有任何可用梯繩的地圖，仍建立至少一條通道。
- // 優先接到真實平台；無平台時依 VR/場景邊界建立無落點的強制通道。
- if(!lanes.length){
-  const b=sceneBounds(scene),sp=spawnAt(scene),x0=Math.max(b.left+32,Math.min(b.right-32,Number(sp?.x)||0));
-  let forced=null;
-  if(realFootholds.length){
-   const ranked=realFootholds.slice().sort((a,b)=>Math.abs((b.x2-b.x1))-Math.abs(a.x2-a.x1));
-   for(const f of ranked){
-    const cx=(f.x1+f.x2)/2,py=f.y1+(f.y2-f.y1)*.5;
-    if(py-b.top>=100){forced={x:cx,y0:b.top+24,y1:py-8,topLanding:null,bottomLanding:landingAt(cx,'bottom',py-8)};break;}
-    if(b.bottom-py>=100){forced={x:cx,y0:py+8,y1:b.bottom-24,topLanding:landingAt(cx,'top',py+8),bottomLanding:null};break;}
-   }
-  }
-  if(!forced)forced={x:x0,y0:b.top+24,y1:Math.max(b.top+100,b.bottom-24),topLanding:null,bottomLanding:null};
-  if(forced.y1-forced.y0<34)forced={x:x0,y0:b.top+24,y1:b.bottom-24,topLanding:null,bottomLanding:null};
-  lanes.push({xAt:()=>forced.x,y0:forced.y0,y1:forced.y1,kind:'ladder',topLanding:forced.topLanding,bottomLanding:forced.bottomLanding,source:'FORCED'});
+ for(const raw of Object.values(scene?.ladderRope||{})){
+  const x=Number(raw.x),a=Number(raw.y1),b=Number(raw.y2);
+  if(!Number.isFinite(x)||!Number.isFinite(a)||!Number.isFinite(b)||Math.abs(b-a)<10)continue;
+  const y0=Math.min(a,b),y1=Math.max(a,b);
+  lanes.push({xAt:()=>x,y0,y1,kind:Number(raw.l)===1?'rope':'ladder',topLanding:landingAt(x,'top',y0),bottomLanding:landingAt(x,'bottom',y1),source:'ORIGINAL',l:raw.l,uf:raw.uf,page:raw.page,raw});
  }
  return lanes;
 }
-function selectMap(id){
- const m=maps.find(v=>v.id===id)||maps[0];updateOriginalMinimap(m);selectedRecord=m;current=resolveLinkedScene(m);bounds=sceneBounds(current);footholds=allFootholds(current);mapFallBoundary=sceneFallBoundary(current,bounds);currentClimbLanes=buildClimbLanes(current);climbExitLock=0;
+async function selectMap(id){
+ const m=canonicalMapRecord(id)||maps[0];if(!m)return;
+ const sequence=++mapLoadSequence;selectedRecord=m;
+ status.textContent=`正在載入原始 Map.wz 地圖 ${m.id}…`;
+ try{current=await resolveLinkedScene(m);}catch(error){
+  if(sequence!==mapLoadSequence)return;
+  current=legacyById.get(String(m.id))||{id:m.id,info:m.info||{},back:{},layers:[],foothold:{}};
+  status.textContent=`原始地圖載入失敗：${error.message}`;
+ }
+ if(sequence!==mapLoadSequence)return;
+ updateOriginalMinimap(m,current);bounds=sceneBounds(current);footholds=allFootholds(current);mapFallBoundary=sceneFallBoundary(current,bounds);currentClimbLanes=buildClimbLanes(current);climbExitLock=0;
  const sp=spawnAt(current);entrySpawn={x:sp.x,y:sp.y};x=sp.x;y=sp.y;vx=vy=0;grounded=true;worldFallHP=worldFallMaxHP;fallRespawnLock=0;resetWorldMobInstances();
  const WORLD_ZOOM=2.5;const viewW=canvas.width/WORLD_ZOOM,viewH=canvas.height/WORLD_ZOOM;
- // 鏡頭固定以角色身體中心為畫面中心；不受地圖邊界推移。
- cameraX=x-viewW*0.5;
- cameraY=y-viewH*0.5;
+ cameraX=x-viewW*0.5;cameraY=y-viewH*0.5;
  updateInfo();drawScene();
 }
 function fillOptions(q=''){
  const term=String(q).trim().toLowerCase();const old=select.value;
  const rows=maps.filter(m=>!term||m.id.includes(term)||chineseMapName(m).toLowerCase().includes(term)||String(m.info?.mapMark||'').toLowerCase().includes(term)||String(m.info?.mapName||'').toLowerCase().includes(term));
  select.innerHTML=rows.map(m=>`<option value="${m.id}">${chineseMapName(m)}｜${m.id}</option>`).join('');
- if(rows.some(m=>m.id===old))select.value=old;
- else if(rows.length)select.value=rows[0].id;
+ if(rows.some(m=>m.id===old))select.value=old;else if(rows.length)select.value=rows[0].id;
  if(rows.length)selectMap(select.value);
 }
 function setKey(k,v){keys[k]=v;}
